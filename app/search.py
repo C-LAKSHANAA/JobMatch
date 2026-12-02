@@ -1,0 +1,196 @@
+import time
+from collections.abc import Sequence
+from typing import Any
+
+import psycopg
+from pgvector import Vector
+from pgvector.psycopg import register_vector
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from app.embeddings import EMBEDDING_MODEL, embed_query
+from app.schemas import SearchFilters
+
+
+VECTOR_CANDIDATE_LIMIT = 50
+FUSED_CANDIDATE_LIMIT = 30
+RRF_K = 60
+
+JOB_FIELDS = """
+    j.id, j.external_id, j.title, c.name AS company, j.location, j.is_remote,
+    j.employment_type, j.seniority, j.description, j.source_url
+"""
+
+
+def reciprocal_rank_fusion(
+    rankings: Sequence[Sequence[int]],
+    *,
+    rrf_k: int = RRF_K,
+    limit: int = FUSED_CANDIDATE_LIMIT,
+) -> list[tuple[int, float]]:
+    if rrf_k < 0:
+        raise ValueError("rrf_k cannot be negative")
+    if limit < 1:
+        raise ValueError("limit must be at least 1")
+
+    scores: dict[int, float] = {}
+    first_seen: dict[int, int] = {}
+    order = 0
+    for ranking in rankings:
+        seen_in_ranking: set[int] = set()
+        for rank, job_id in enumerate(ranking, start=1):
+            if job_id in seen_in_ranking:
+                continue
+            seen_in_ranking.add(job_id)
+            if job_id not in scores:
+                scores[job_id] = 0.0
+                first_seen[job_id] = order
+                order += 1
+            scores[job_id] += 1.0 / (rrf_k + rank)
+
+    ranked_ids = sorted(scores, key=lambda job_id: (-scores[job_id], first_seen[job_id]))
+    return [(job_id, scores[job_id]) for job_id in ranked_ids[:limit]]
+
+
+def _where_clause(filters: SearchFilters | None) -> tuple[str, list[Any]]:
+    clauses = ["j.is_active IS TRUE"]
+    parameters: list[Any] = []
+    if filters is None:
+        return " AND ".join(clauses), parameters
+
+    if filters.location:
+        clauses.append(
+            "j.location IS NOT NULL AND position(lower(%s) in lower(j.location)) > 0"
+        )
+        parameters.append(filters.location)
+    if filters.remote is not None:
+        clauses.append("j.is_remote = %s")
+        parameters.append(filters.remote)
+    if filters.seniority:
+        clauses.append("j.seniority IS NOT NULL AND lower(j.seniority) = lower(%s)")
+        parameters.append(filters.seniority)
+    return " AND ".join(clauses), parameters
+
+
+def _search_row(row: dict[str, Any], score: float) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "external_id": row["external_id"],
+        "title": row["title"],
+        "company": row["company"],
+        "location": row["location"],
+        "is_remote": row["is_remote"],
+        "employment_type": row["employment_type"],
+        "seniority": row["seniority"],
+        "description": row["description"][:500],
+        "source_url": row["source_url"],
+        "score": score,
+        "reason": None,
+    }
+
+
+def hybrid_search(
+    database_url: str,
+    query: str,
+    top_k: int,
+    filters: SearchFilters | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    where_sql, filter_parameters = _where_clause(filters)
+    with psycopg.connect(database_url, connect_timeout=3) as connection:
+        register_vector(connection)
+
+        vector_started = time.perf_counter()
+        query_vector = Vector(embed_query(query))
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"""
+                SELECT {JOB_FIELDS}
+                FROM jobs AS j
+                LEFT JOIN companies AS c ON c.id = j.company_id
+                JOIN job_embeddings AS e ON e.job_id = j.id
+                WHERE {where_sql}
+                  AND e.model = %s
+                  AND e.content_hash = j.content_hash
+                ORDER BY e.embedding <=> %s, j.id
+                LIMIT %s
+                """,
+                [
+                    *filter_parameters,
+                    EMBEDDING_MODEL,
+                    query_vector,
+                    VECTOR_CANDIDATE_LIMIT,
+                ],
+            )
+            vector_rows = cursor.fetchall()
+        vector_ms = (time.perf_counter() - vector_started) * 1000
+
+        text_started = time.perf_counter()
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"""
+                WITH parsed_query AS (
+                    SELECT websearch_to_tsquery('english', %s) AS tsquery
+                )
+                SELECT {JOB_FIELDS}
+                FROM jobs AS j
+                LEFT JOIN companies AS c ON c.id = j.company_id
+                CROSS JOIN parsed_query
+                WHERE {where_sql}
+                  AND j.search_tsv @@ parsed_query.tsquery
+                ORDER BY ts_rank_cd(j.search_tsv, parsed_query.tsquery) DESC, j.id
+                LIMIT %s
+                """,
+                [query, *filter_parameters, VECTOR_CANDIDATE_LIMIT],
+            )
+            text_rows = cursor.fetchall()
+        full_text_ms = (time.perf_counter() - text_started) * 1000
+
+        rrf_started = time.perf_counter()
+        vector_ids = [row["id"] for row in vector_rows]
+        text_ids = [row["id"] for row in text_rows]
+        fused = reciprocal_rank_fusion(
+            [vector_ids, text_ids],
+            rrf_k=RRF_K,
+            limit=FUSED_CANDIDATE_LIMIT,
+        )
+        rows_by_id = {row["id"]: row for row in vector_rows}
+        rows_by_id.update({row["id"]: row for row in text_rows})
+        results = [
+            _search_row(rows_by_id[job_id], score)
+            for job_id, score in fused[:top_k]
+        ]
+        rrf_ms = (time.perf_counter() - rrf_started) * 1000
+        latency_ms = {
+            "vector": round(vector_ms, 3),
+            "full_text": round(full_text_ms, 3),
+            "rrf": round(rrf_ms, 3),
+            "total": round((time.perf_counter() - started) * 1000, 3),
+        }
+
+        filter_log = filters.model_dump(exclude_none=True) if filters else {}
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO search_logs (query, filters, top_k, reranked, latency_ms)
+                VALUES (%s, %s, %s, FALSE, %s)
+                """,
+                (query, Jsonb(filter_log), top_k, Jsonb(latency_ms)),
+            )
+
+    return {"results": results, "reranked": False, "latency_ms": latency_ms}
+
+
+def get_job(database_url: str, job_id: int) -> dict[str, Any] | None:
+    with psycopg.connect(database_url, connect_timeout=3) as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                f"""
+                SELECT {JOB_FIELDS}, j.skills, j.posted_at, j.is_active
+                FROM jobs AS j
+                LEFT JOIN companies AS c ON c.id = j.company_id
+                WHERE j.id = %s
+                """,
+                (job_id,),
+            )
+            return cursor.fetchone()

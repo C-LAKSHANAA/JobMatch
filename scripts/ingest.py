@@ -15,9 +15,9 @@ from dotenv import load_dotenv
 from pgvector import Vector
 
 from app.config import get_database_url
+from app.embeddings import EMBEDDING_MODEL, get_embedding_model
 
 
-EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 JOB_BATCH_SIZE = 200
 EMBED_BATCH_SIZE = 64
 TRUE_VALUES = {"1", "1.0", "true", "yes"}
@@ -204,9 +204,7 @@ def embed_jobs(
         return 0, model
 
     if model is None:
-        from fastembed import TextEmbedding
-
-        model = TextEmbedding(model_name=EMBEDDING_MODEL)
+        model = get_embedding_model()
 
     for start in range(0, len(stale_jobs), EMBED_BATCH_SIZE):
         batch = stale_jobs[start : start + EMBED_BATCH_SIZE]

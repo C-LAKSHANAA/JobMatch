@@ -2,8 +2,8 @@
 
 JobMatch is a semantic job-search service built phase by phase. Phase 0
 provides the local API and PostgreSQL setup; Phase 1 adds reproducible dataset
-sampling and incremental ingestion. Retrieval and re-ranking are not
-implemented yet.
+sampling and incremental ingestion. Phase 2 adds hybrid retrieval and
+filtering. LLM re-ranking remains for Phase 3.
 
 ## Phase 0: local setup
 
@@ -129,5 +129,42 @@ python -m scripts.ingest data\samples\job_postings_update.csv --full-feed
 The ingester reports input rows, unique valid postings seen, inserts, updates,
 unchanged rows, deactivations, skipped invalid rows, duplicate ids, and
 embeddings. It reuses embeddings when the stored content hash and model match.
-The `/search` response will include `source_url` when retrieval is implemented
-in Phase 2.
+Phase 2 search results include `source_url`.
+
+## Phase 2: retrieval
+
+`POST /search` embeds the query with `BAAI/bge-small-en-v1.5`, retrieves up to
+50 active jobs by cosine distance and up to 50 by PostgreSQL full-text rank,
+then fuses those lists with reciprocal rank fusion (`k=60`). It returns up to
+30 fused candidates, limited by `top_k`. Filters and `is_active` are applied
+inside both retrieval queries. Location is a case-insensitive substring,
+`remote` matches `jobs.is_remote`, and seniority is a case-insensitive exact
+match. The embedding model is downloaded on the first vector search and reused
+by the running API process.
+
+Example request:
+
+```powershell
+$body = @{
+  query = "Python data engineer"
+  top_k = 10
+  rerank = $false
+  filters = @{
+    location = "Boston"
+    remote = $false
+    seniority = "Mid-Senior"
+  }
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://localhost:8000/search `
+  -ContentType "application/json" -Body $body
+```
+
+Set `rerank` to `false` for Phase 2. A request with `rerank: true` returns
+HTTP 501 until the Phase 3 LLM re-ranker is implemented. Results contain the
+RRF score, a `source_url`, and a `reason` that is null until re-ranking is
+available. `latency_ms` reports vector, full-text, fusion, and total time; the
+request is also recorded in `search_logs`.
+
+`GET /jobs/{id}` returns the full posting by its internal database id.
+Malformed search requests receive HTTP 422, and database failures receive
+HTTP 503. Check the API with `GET /health`.
