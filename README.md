@@ -215,3 +215,67 @@ The filled-CSV loader is `eval.judgments.load_judgments`; the runner checks
 that labels cover the current pool exactly before calculating metrics. The
 pool is regenerated on each run, so keep labels in `eval/judgments.csv`, not
 in the generated pool file.
+
+## Phase 5: Docker image and deployment
+
+The Docker image uses Python 3.11 slim, downloads
+`BAAI/bge-small-en-v1.5` into its image at build time, and runs the API as a
+non-root user. The container uses Render's `PORT` variable when present and
+defaults to port 8000 for local runs. `.dockerignore` excludes local
+environment files, datasets, evaluation labels, and development-only files
+from the build context.
+
+### Deploy to Render with Neon
+
+1. Create a Neon database and enable the `vector` extension. In the Neon SQL
+   editor, run the contents of `sql/schema.sql`.
+2. Connect the GitHub repository to Render as a Blueprint using `render.yaml`.
+   Set `DATABASE_URL` to the Neon connection string in Render's environment
+   settings. Never commit it or paste it into source files.
+3. Set `GROQ_API_KEY` and `GROQ_MODEL` in Render only if enabling LLM
+   re-ranking. Leave them empty to use the tested RRF fallback.
+4. In a trusted local shell, set `DATABASE_URL` to the same Neon database and
+   run the ingestion script on the generated sample:
+
+   ```powershell
+   python -m scripts.ingest data\samples\job_postings_sample.csv --full-feed
+   ```
+
+   Do not put credentials in the command itself, source control, or this
+   repository's documentation.
+5. After Render deploys, verify `GET https://<your-render-service>.onrender.com/health`
+   returns HTTP 200. Add the resulting URL here after verifying it.
+
+**Live URL:** Not deployed yet; deployment requires owner-side Render and Neon
+configuration. The committed Blueprint does not contain credentials.
+
+### Measured evaluation results
+
+The following are measured on the local Docker/Compose database by
+`python -m eval.run --variants all` (15 queries, 60 variant requests). Latencies
+are milliseconds; each total column has 15 observations. Ranking metrics are
+intentionally pending because the judging pool has not been labeled. The
+re-ranker was not configured, so all 15 variant-D requests fell back to RRF.
+
+| Variant | Hit@5 | MRR@10 | nDCG@10 | Total p50 ms | Total p95 ms |
+|---|---:|---:|---:|---:|---:|
+| A: Full-text only | Pending labels | Pending labels | Pending labels | 19.343 | 31.681 |
+| B: Vector only | Pending labels | Pending labels | Pending labels | 54.355 | 373.654 |
+| C: Hybrid RRF | Pending labels | Pending labels | Pending labels | 59.032 | 79.704 |
+| D: Hybrid + LLM re-rank | Pending labels | Pending labels | Pending labels | 58.353 | 86.523 |
+
+These are one local run, not a production benchmark. Re-run the harness after
+labeling `eval/judgments.csv` to compute the ranking metrics; latency and
+fallback measurements are generated from each run and are not hardcoded.
+
+### Limitations
+
+- The evaluation currently has 15 starter queries and no human relevance
+  judgments, so ranking-quality metrics are unavailable.
+- The dataset sample is small and sourced from scraped LinkedIn postings; it is
+  a learning/portfolio dataset, not a current or comprehensive job feed.
+- Groq behavior has only been verified with mocked tests and fallback behavior;
+  no live Groq request has been measured.
+- Re-rank caching is process-local and is lost on restart. The service has no
+  authentication, user accounts, or multi-instance shared cache.
+- Deployment and live latency have not yet been verified.
