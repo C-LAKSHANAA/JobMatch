@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS eval_judgments (
     PRIMARY KEY (query_id, job_id)
 );
 
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id UUID PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id BIGSERIAL PRIMARY KEY,
+    session_id UUID NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 CREATE INDEX IF NOT EXISTS jobs_search_tsv_idx
     ON jobs USING GIN (search_tsv);
 CREATE INDEX IF NOT EXISTS jobs_skills_idx
@@ -85,6 +98,8 @@ CREATE INDEX IF NOT EXISTS jobs_location_idx
     ON jobs (location);
 CREATE INDEX IF NOT EXISTS jobs_posted_idx
     ON jobs (posted_at DESC);
+CREATE INDEX IF NOT EXISTS chat_messages_session_id_idx
+    ON chat_messages (session_id, id DESC);
 CREATE INDEX IF NOT EXISTS job_emb_hnsw_idx
     ON job_embeddings USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);

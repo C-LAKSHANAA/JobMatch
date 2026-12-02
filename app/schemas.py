@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -40,6 +41,37 @@ class SearchRequest(BaseModel):
         return normalized
 
 
+class SearchJobsArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=1000)
+    top_k: int = Field(default=5, ge=1, le=10, strict=True)
+    filters: SearchFilters | None = None
+
+    @field_validator("query")
+    @classmethod
+    def normalize_query(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("query cannot be blank")
+        return normalized
+
+
+class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=2000)
+    session_id: UUID | None = None
+
+    @field_validator("message")
+    @classmethod
+    def normalize_message(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("message cannot be blank")
+        return normalized
+
+
 class SearchJob(BaseModel):
     id: int
     external_id: str
@@ -59,6 +91,12 @@ class SearchResponse(BaseModel):
     results: list[SearchJob]
     reranked: bool
     latency_ms: dict[str, float]
+
+
+class ChatResponse(BaseModel):
+    session_id: UUID
+    reply: str
+    search_results: list[SearchJob]
 
 
 class JobDetailResponse(BaseModel):

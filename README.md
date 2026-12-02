@@ -232,8 +232,9 @@ from the build context.
 2. Connect the GitHub repository to Render as a Blueprint using `render.yaml`.
    Set `DATABASE_URL` to the Neon connection string in Render's environment
    settings. Never commit it or paste it into source files.
-3. Set `GROQ_API_KEY` and `GROQ_MODEL` in Render only if enabling LLM
-   re-ranking. Leave them empty to use the tested RRF fallback.
+3. Set `GROQ_API_KEY` and `GROQ_MODEL` in Render to enable LLM features.
+   `/search` can still use RRF fallback when re-ranking is unavailable, but
+   `/chat` requires both variables.
 4. In a trusted local shell, set `DATABASE_URL` to the same Neon database and
    run the ingestion script on the generated sample:
 
@@ -282,3 +283,29 @@ fallback measurements are generated from each run and are not hardcoded.
   authentication, user accounts, or multi-instance shared cache.
 - The live service was smoke-tested, but production-load and live latency
   benchmarks have not been run.
+
+## Stretch: tool-based chat
+
+`POST /chat` accepts a message and an optional UUID `session_id`. On the first
+message, omit the ID; the response returns a new ID to send with later messages.
+Unknown session IDs return HTTP 404. The endpoint stores user and assistant
+messages in `chat_messages`, and uses the latest 12 stored messages as context.
+The Groq model is required to call the `search_jobs` tool once per request.
+Search arguments are validated with the same location, remote, and seniority
+filters used by `/search`; the response includes the assistant reply and the
+jobs returned by the tool.
+
+```powershell
+$body = @{
+  message = "Find remote Python data engineer roles"
+  session_id = $null
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri https://jobmatch-vb1n.onrender.com/chat `
+  -ContentType "application/json" -Body $body
+```
+
+Set `GROQ_API_KEY` and `GROQ_MODEL` in the local `.env` or Render environment
+settings. Re-run the full `sql/schema.sql` against an existing database to add
+the `chat_sessions` and `chat_messages` tables before calling `/chat`. Chat
+messages are stored without authentication or per-user ownership; treat the
+returned session ID as private.

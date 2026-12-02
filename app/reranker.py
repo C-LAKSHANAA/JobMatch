@@ -97,7 +97,7 @@ def _extract_array(content: str) -> list[Any]:
     raise ValueError("Groq response did not contain a JSON array")
 
 
-def _read_configuration() -> tuple[str, str]:
+def get_groq_configuration() -> tuple[str, str]:
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     model = os.getenv("GROQ_MODEL", "").strip()
     if not api_key:
@@ -112,7 +112,7 @@ def _request_rerank(
     candidates: list[dict[str, Any]],
     candidate_ids: tuple[int, ...],
 ) -> tuple[RerankItem, ...]:
-    api_key, model = _read_configuration()
+    api_key, model = get_groq_configuration()
     prompt_candidates = [
         {
             "job_id": candidate["id"],

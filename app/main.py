@@ -2,8 +2,11 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Path
 
 from app.config import get_database_url
+from app.chat import ChatSessionNotFound, chat_with_jobs
 from app.db import check_database
 from app.schemas import (
+    ChatRequest,
+    ChatResponse,
     HealthResponse,
     JobDetailResponse,
     SearchRequest,
@@ -36,6 +39,25 @@ def search(request: SearchRequest) -> SearchResponse:
     except (psycopg.Error, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Search unavailable") from exc
     return SearchResponse(**result)
+
+
+@app.post("/chat", response_model=ChatResponse)
+def chat(request: ChatRequest) -> ChatResponse:
+    try:
+        result = chat_with_jobs(
+            get_database_url(),
+            request.message,
+            request.session_id,
+        )
+    except ChatSessionNotFound as exc:
+        raise HTTPException(status_code=404, detail="Chat session not found") from exc
+    except (psycopg.Error, RuntimeError) as exc:
+        raise HTTPException(status_code=503, detail="Chat unavailable") from exc
+    return ChatResponse(
+        session_id=result.session_id,
+        reply=result.reply,
+        search_results=result.search_results,
+    )
 
 
 @app.get("/jobs/{job_id}", response_model=JobDetailResponse)
