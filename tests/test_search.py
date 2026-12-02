@@ -42,8 +42,8 @@ def test_search_validates_request_and_passes_filters(monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
     captured = {}
 
-    def fake_search(_database_url, query, top_k, filters):
-        captured.update(query=query, top_k=top_k, filters=filters)
+    def fake_search(_database_url, query, top_k, filters, rerank):
+        captured.update(query=query, top_k=top_k, filters=filters, rerank=rerank)
         return {
             "results": [],
             "reranked": False,
@@ -58,7 +58,12 @@ def test_search_validates_request_and_passes_filters(monkeypatch) -> None:
         json={
             "query": "  software engineer  ",
             "top_k": 5,
-            "filters": {"location": "  Boston ", "remote": False, "seniority": "Mid-Senior"},
+            "rerank": False,
+            "filters": {
+                "location": "  Boston ",
+                "remote": False,
+                "seniority": "Mid-Senior",
+            },
         },
     )
 
@@ -71,9 +76,10 @@ def test_search_validates_request_and_passes_filters(monkeypatch) -> None:
         "remote": False,
         "seniority": "Mid-Senior",
     }
+    assert captured["rerank"] is False
 
 
-def test_search_rejects_invalid_input_and_unimplemented_rerank(monkeypatch) -> None:
+def test_search_rejects_invalid_input(monkeypatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
     client = TestClient(main.app)
 
@@ -84,7 +90,30 @@ def test_search_rejects_invalid_input_and_unimplemented_rerank(monkeypatch) -> N
         "/search",
         json={"query": "developer", "filters": {"unknown": "value"}},
     ).status_code == 422
-    assert client.post("/search", json={"query": "developer", "rerank": True}).status_code == 501
+
+
+def test_search_passes_rerank_request_to_pipeline(monkeypatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://test:test@localhost/test")
+    captured = {}
+
+    def fake_search(_database_url, _query, _top_k, _filters, rerank):
+        captured["rerank"] = rerank
+        return {
+            "results": [],
+            "reranked": False,
+            "latency_ms": {"vector": 0.0, "full_text": 0.0, "rrf": 0.0, "total": 0.0},
+        }
+
+    monkeypatch.setattr(main, "hybrid_search", fake_search)
+
+    response = TestClient(main.app).post(
+        "/search",
+        json={"query": "developer", "rerank": True},
+    )
+
+    assert response.status_code == 200
+    assert captured["rerank"] is True
+    assert response.json()["reranked"] is False
 
 
 def test_search_reports_database_unavailable(monkeypatch) -> None:

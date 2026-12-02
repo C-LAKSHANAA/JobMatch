@@ -3,7 +3,7 @@
 JobMatch is a semantic job-search service built phase by phase. Phase 0
 provides the local API and PostgreSQL setup; Phase 1 adds reproducible dataset
 sampling and incremental ingestion. Phase 2 adds hybrid retrieval and
-filtering. LLM re-ranking remains for Phase 3.
+filtering. Phase 3 adds optional LLM re-ranking with an RRF fallback.
 
 ## Phase 0: local setup
 
@@ -159,12 +159,28 @@ Invoke-RestMethod -Method Post -Uri http://localhost:8000/search `
   -ContentType "application/json" -Body $body
 ```
 
-Set `rerank` to `false` for Phase 2. A request with `rerank: true` returns
-HTTP 501 until the Phase 3 LLM re-ranker is implemented. Results contain the
-RRF score, a `source_url`, and a `reason` that is null until re-ranking is
-available. `latency_ms` reports vector, full-text, fusion, and total time; the
-request is also recorded in `search_logs`.
+Set `rerank` to `false` to skip LLM re-ranking. With `rerank: true`, up to 20
+RRF candidates are sent to Groq. Successful results contain the LLM's 0-10
+score and short reason; if Groq is not configured or any request/validation
+step fails, the endpoint returns the original RRF order with `reranked: false`.
+Search results include a `source_url`. `latency_ms` reports vector, full-text,
+fusion, optional re-ranking, and total time; the request is also recorded in
+`search_logs`.
 
 `GET /jobs/{id}` returns the full posting by its internal database id.
 Malformed search requests receive HTTP 422, and database failures receive
 HTTP 503. Check the API with `GET /health`.
+
+## Phase 3: LLM re-ranking
+
+Set `GROQ_API_KEY` and `GROQ_MODEL` in the local `.env` file. The model ID is
+read from `GROQ_MODEL`; there is no model default. Keep the key out of source
+control. Groq requests use a 10-second timeout. The response is parsed as a
+JSON array of `{job_id, score, reason}` items, with candidate-only IDs, scores
+from 0 to 10, and reasons capped at 25 words. Markdown fences are accepted and
+stripped. Missing candidate entries receive score 0; malformed output,
+timeouts, and API errors retain the RRF ordering instead of failing search.
+
+Successful re-ranking results are cached in-process by the query and ordered
+candidate IDs (up to 256 cache entries). The cache is cleared when the API
+process restarts. Re-ranking and fallback behavior are covered by mocked tests.

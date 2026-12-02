@@ -25,17 +25,13 @@ def health() -> HealthResponse:
 
 @app.post("/search", response_model=SearchResponse)
 def search(request: SearchRequest) -> SearchResponse:
-    if request.rerank:
-        raise HTTPException(
-            status_code=501,
-            detail="LLM re-ranking is not implemented yet",
-        )
     try:
         result = hybrid_search(
             get_database_url(),
             request.query,
             request.top_k,
             request.filters,
+            request.rerank,
         )
     except (psycopg.Error, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail="Search unavailable") from exc

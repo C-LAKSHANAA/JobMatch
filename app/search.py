@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.embeddings import EMBEDDING_MODEL, embed_query
+from app.reranker import MAX_RERANK_CANDIDATES, rerank_candidates
 from app.schemas import SearchFilters
 
 
@@ -94,6 +95,7 @@ def hybrid_search(
     query: str,
     top_k: int,
     filters: SearchFilters | None = None,
+    rerank: bool = False,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     where_sql, filter_parameters = _where_clause(filters)
@@ -161,24 +163,48 @@ def hybrid_search(
             for job_id, score in fused[:top_k]
         ]
         rrf_ms = (time.perf_counter() - rrf_started) * 1000
+        reranked = False
         latency_ms = {
             "vector": round(vector_ms, 3),
             "full_text": round(full_text_ms, 3),
             "rrf": round(rrf_ms, 3),
             "total": round((time.perf_counter() - started) * 1000, 3),
         }
+        if rerank:
+            rerank_started = time.perf_counter()
+            remaining_candidates = results[MAX_RERANK_CANDIDATES:]
+            rerank_result = rerank_candidates(
+                query,
+                results[:MAX_RERANK_CANDIDATES],
+            )
+            if rerank_result.reranked:
+                remaining_candidates = [
+                    {
+                        **candidate,
+                        "score": 0.0,
+                        "reason": "Not sent to the re-ranker.",
+                    }
+                    for candidate in remaining_candidates
+                ]
+            results = rerank_result.candidates + remaining_candidates
+            reranked = rerank_result.reranked
+            latency_ms["rerank"] = round(
+                (time.perf_counter() - rerank_started) * 1000,
+                3,
+            )
+            latency_ms["total"] = round((time.perf_counter() - started) * 1000, 3)
 
         filter_log = filters.model_dump(exclude_none=True) if filters else {}
         with connection.cursor() as cursor:
             cursor.execute(
                 """
                 INSERT INTO search_logs (query, filters, top_k, reranked, latency_ms)
-                VALUES (%s, %s, %s, FALSE, %s)
+                VALUES (%s, %s, %s, %s, %s)
                 """,
-                (query, Jsonb(filter_log), top_k, Jsonb(latency_ms)),
+                (query, Jsonb(filter_log), top_k, reranked, Jsonb(latency_ms)),
             )
 
-    return {"results": results, "reranked": False, "latency_ms": latency_ms}
+    return {"results": results, "reranked": reranked, "latency_ms": latency_ms}
 
 
 def get_job(database_url: str, job_id: int) -> dict[str, Any] | None:
