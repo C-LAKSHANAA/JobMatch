@@ -73,6 +73,70 @@ def _where_clause(filters: SearchFilters | None) -> tuple[str, list[Any]]:
     return " AND ".join(clauses), parameters
 
 
+def _vector_rows(
+    connection: psycopg.Connection[Any],
+    query: str,
+    filters: SearchFilters | None,
+    limit: int,
+) -> tuple[list[dict[str, Any]], float]:
+    where_sql, filter_parameters = _where_clause(filters)
+    started = time.perf_counter()
+    query_vector = Vector(embed_query(query))
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            f"""
+            SELECT {JOB_FIELDS}, 1 - (e.embedding <=> %s) AS vector_score
+            FROM jobs AS j
+            LEFT JOIN companies AS c ON c.id = j.company_id
+            JOIN job_embeddings AS e ON e.job_id = j.id
+            WHERE {where_sql}
+              AND e.model = %s
+              AND e.content_hash = j.content_hash
+            ORDER BY e.embedding <=> %s, j.id
+            LIMIT %s
+            """,
+            [
+                query_vector,
+                *filter_parameters,
+                EMBEDDING_MODEL,
+                query_vector,
+                limit,
+            ],
+        )
+        rows = cursor.fetchall()
+    return rows, (time.perf_counter() - started) * 1000
+
+
+def _full_text_rows(
+    connection: psycopg.Connection[Any],
+    query: str,
+    filters: SearchFilters | None,
+    limit: int,
+) -> tuple[list[dict[str, Any]], float]:
+    where_sql, filter_parameters = _where_clause(filters)
+    started = time.perf_counter()
+    with connection.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            f"""
+            WITH parsed_query AS (
+                SELECT websearch_to_tsquery('english', %s) AS tsquery
+            )
+            SELECT {JOB_FIELDS},
+                   ts_rank_cd(j.search_tsv, parsed_query.tsquery) AS text_score
+            FROM jobs AS j
+            LEFT JOIN companies AS c ON c.id = j.company_id
+            CROSS JOIN parsed_query
+            WHERE {where_sql}
+              AND j.search_tsv @@ parsed_query.tsquery
+            ORDER BY text_score DESC, j.id
+            LIMIT %s
+            """,
+            [query, *filter_parameters, limit],
+        )
+        rows = cursor.fetchall()
+    return rows, (time.perf_counter() - started) * 1000
+
+
 def _search_row(row: dict[str, Any], score: float) -> dict[str, Any]:
     return {
         "id": row["id"],
@@ -90,63 +154,72 @@ def _search_row(row: dict[str, Any], score: float) -> dict[str, Any]:
     }
 
 
+def vector_only_search(
+    database_url: str,
+    query: str,
+    top_k: int,
+    filters: SearchFilters | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    with psycopg.connect(database_url, connect_timeout=3) as connection:
+        register_vector(connection)
+        rows, vector_ms = _vector_rows(connection, query, filters, top_k)
+    results = [_search_row(row, float(row["vector_score"])) for row in rows]
+    return {
+        "results": results,
+        "reranked": False,
+        "latency_ms": {
+            "vector": round(vector_ms, 3),
+            "total": round((time.perf_counter() - started) * 1000, 3),
+        },
+    }
+
+
+def full_text_only_search(
+    database_url: str,
+    query: str,
+    top_k: int,
+    filters: SearchFilters | None = None,
+) -> dict[str, Any]:
+    started = time.perf_counter()
+    with psycopg.connect(database_url, connect_timeout=3) as connection:
+        rows, full_text_ms = _full_text_rows(connection, query, filters, top_k)
+    results = [_search_row(row, float(row["text_score"])) for row in rows]
+    return {
+        "results": results,
+        "reranked": False,
+        "latency_ms": {
+            "full_text": round(full_text_ms, 3),
+            "total": round((time.perf_counter() - started) * 1000, 3),
+        },
+    }
+
+
 def hybrid_search(
     database_url: str,
     query: str,
     top_k: int,
     filters: SearchFilters | None = None,
     rerank: bool = False,
+    *,
+    log_search: bool = True,
 ) -> dict[str, Any]:
     started = time.perf_counter()
-    where_sql, filter_parameters = _where_clause(filters)
     with psycopg.connect(database_url, connect_timeout=3) as connection:
         register_vector(connection)
 
-        vector_started = time.perf_counter()
-        query_vector = Vector(embed_query(query))
-        with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(
-                f"""
-                SELECT {JOB_FIELDS}
-                FROM jobs AS j
-                LEFT JOIN companies AS c ON c.id = j.company_id
-                JOIN job_embeddings AS e ON e.job_id = j.id
-                WHERE {where_sql}
-                  AND e.model = %s
-                  AND e.content_hash = j.content_hash
-                ORDER BY e.embedding <=> %s, j.id
-                LIMIT %s
-                """,
-                [
-                    *filter_parameters,
-                    EMBEDDING_MODEL,
-                    query_vector,
-                    VECTOR_CANDIDATE_LIMIT,
-                ],
-            )
-            vector_rows = cursor.fetchall()
-        vector_ms = (time.perf_counter() - vector_started) * 1000
-
-        text_started = time.perf_counter()
-        with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(
-                f"""
-                WITH parsed_query AS (
-                    SELECT websearch_to_tsquery('english', %s) AS tsquery
-                )
-                SELECT {JOB_FIELDS}
-                FROM jobs AS j
-                LEFT JOIN companies AS c ON c.id = j.company_id
-                CROSS JOIN parsed_query
-                WHERE {where_sql}
-                  AND j.search_tsv @@ parsed_query.tsquery
-                ORDER BY ts_rank_cd(j.search_tsv, parsed_query.tsquery) DESC, j.id
-                LIMIT %s
-                """,
-                [query, *filter_parameters, VECTOR_CANDIDATE_LIMIT],
-            )
-            text_rows = cursor.fetchall()
-        full_text_ms = (time.perf_counter() - text_started) * 1000
+        vector_rows, vector_ms = _vector_rows(
+            connection,
+            query,
+            filters,
+            VECTOR_CANDIDATE_LIMIT,
+        )
+        text_rows, full_text_ms = _full_text_rows(
+            connection,
+            query,
+            filters,
+            VECTOR_CANDIDATE_LIMIT,
+        )
 
         rrf_started = time.perf_counter()
         vector_ids = [row["id"] for row in vector_rows]
@@ -194,15 +267,16 @@ def hybrid_search(
             )
             latency_ms["total"] = round((time.perf_counter() - started) * 1000, 3)
 
-        filter_log = filters.model_dump(exclude_none=True) if filters else {}
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO search_logs (query, filters, top_k, reranked, latency_ms)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (query, Jsonb(filter_log), top_k, reranked, Jsonb(latency_ms)),
-            )
+        if log_search:
+            filter_log = filters.model_dump(exclude_none=True) if filters else {}
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO search_logs (query, filters, top_k, reranked, latency_ms)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (query, Jsonb(filter_log), top_k, reranked, Jsonb(latency_ms)),
+                )
 
     return {"results": results, "reranked": reranked, "latency_ms": latency_ms}
 

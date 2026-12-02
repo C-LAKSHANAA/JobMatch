@@ -184,3 +184,34 @@ timeouts, and API errors retain the RRF ordering instead of failing search.
 Successful re-ranking results are cached in-process by the query and ordered
 candidate IDs (up to 256 cache entries). The cache is cleared when the API
 process restarts. Re-ranking and fallback behavior are covered by mocked tests.
+
+## Phase 4: evaluation
+
+`eval/queries.csv` contains 15 editable starter queries for software and data
+roles. Running all four variants for these queries makes 60 measured search
+requests. The evaluation compares full-text only, vector only, hybrid RRF, and
+hybrid plus re-ranking. It builds a pool from the top eight results of each
+variant per query, unions duplicate jobs per query, and shuffles the pool with
+seed 42.
+
+Run the evaluation against the local database:
+
+```powershell
+python -m eval.run --variants all
+```
+
+The command writes `eval/judging_pool.csv` with columns
+`query_id,query,job_id,title,company,snippet,relevance`. Labels are left blank;
+copy the pool to `eval/judgments.csv`, fill every relevance value with `0`,
+`1`, or `2`, then rerun the command to calculate Hit@5, MRR@10, and nDCG@10.
+Until a complete judgments file is present, the metric values in the printed
+table and `eval/results.json` are null rather than estimated. The results file
+also contains measured p50/p95 latency by stage and the observed re-rank
+fallback rate. Because the pool includes each variant's top eight, unjudged
+ranked results at positions nine and ten are treated as relevance zero by
+MRR@10 and nDCG@10.
+
+The filled-CSV loader is `eval.judgments.load_judgments`; the runner checks
+that labels cover the current pool exactly before calculating metrics. The
+pool is regenerated on each run, so keep labels in `eval/judgments.csv`, not
+in the generated pool file.
