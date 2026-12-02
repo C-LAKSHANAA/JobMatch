@@ -244,10 +244,12 @@ from the build context.
    Do not put credentials in the command itself, source control, or this
    repository's documentation.
 5. After Render deploys, verify `GET https://<your-render-service>.onrender.com/health`
-   returns HTTP 200. Add the resulting URL here after verifying it.
+   returns HTTP 200 and try a search request.
 
-**Live URL:** Not deployed yet; deployment requires owner-side Render and Neon
-configuration. The committed Blueprint does not contain credentials.
+**Live URL:** [https://jobmatch-vb1n.onrender.com](https://jobmatch-vb1n.onrender.com)
+
+Live smoke check on 2026-12-02: `/health` returned `status: ok` and
+`database: ok`; a `Python data engineer ETL` search returned five results.
 
 ### Measured evaluation results
 
@@ -278,4 +280,5 @@ fallback measurements are generated from each run and are not hardcoded.
   no live Groq request has been measured.
 - Re-rank caching is process-local and is lost on restart. The service has no
   authentication, user accounts, or multi-instance shared cache.
-- Deployment and live latency have not yet been verified.
+- The live service was smoke-tested, but production-load and live latency
+  benchmarks have not been run.
