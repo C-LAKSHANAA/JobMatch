@@ -19,12 +19,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     company_id BIGINT REFERENCES companies(id),
     title TEXT NOT NULL,
     location TEXT,
-    is_remote BOOLEAN NOT NULL DEFAULT FALSE,
+    is_remote BOOLEAN,
     employment_type TEXT,
     seniority TEXT,
     description TEXT NOT NULL,
     skills TEXT[] NOT NULL DEFAULT '{}',
     posted_at TIMESTAMPTZ,
+    source_url TEXT,
     content_hash TEXT NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -38,6 +39,10 @@ CREATE TABLE IF NOT EXISTS jobs (
         || setweight(to_tsvector('english', coalesce(description, '')), 'C')
     ) STORED
 );
+
+ALTER TABLE jobs ALTER COLUMN is_remote DROP NOT NULL;
+ALTER TABLE jobs ALTER COLUMN is_remote DROP DEFAULT;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS source_url TEXT;
 
 CREATE TABLE IF NOT EXISTS job_embeddings (
     job_id BIGINT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,

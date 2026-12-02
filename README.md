@@ -1,8 +1,9 @@
 # JobMatch
 
-JobMatch is a semantic job-search service built phase by phase. This repository
-currently contains **Phase 0: local setup** only; retrieval, ingestion, and
-re-ranking are not implemented yet.
+JobMatch is a semantic job-search service built phase by phase. Phase 0
+provides the local API and PostgreSQL setup; Phase 1 adds reproducible dataset
+sampling and incremental ingestion. Retrieval and re-ranking are not
+implemented yet.
 
 ## Phase 0: local setup
 
@@ -45,7 +46,88 @@ Phase 0 is accepted when `docker compose up --build` starts the API and database
 the schema is present, and `GET /health` returns HTTP 200 with both components
 reported as `ok`.
 
-## Later phases
+## Phase 1: dataset and ingestion
 
-No dataset, external database URL, or Groq key is needed for Phase 0. I will ask
-for those choices before implementing the phases that need them.
+The source is [LinkedIn Job Postings (2023 - 2024)](https://www.kaggle.com/datasets/arshkon/linkedin-job-postings)
+by Arsh Koneru (`arshkon`), Kaggle dataset version 13. The Kaggle page lists its license as **CC BY-SA 4.0**
+([license text](https://creativecommons.org/licenses/by-sa/4.0/)).
+The dataset page describes the postings as scraped from LinkedIn and links to
+the [scraper project](https://github.com/ArshKA/LinkedIn-Job-Scraper). This copy
+is used for a learning/portfolio project. The raw CSV and generated samples are
+not redistributed in this repository.
+
+Put the downloaded `job_postings.csv` at `data/raw/job_postings.csv` (or use
+the provided local `postings.csv` path). Raw and sampled data paths are
+gitignored. Create the reproducible stratified sample with seed 42:
+
+```powershell
+python scripts\sample_dataset.py postings.csv
+```
+
+The sampler removes rows with a missing job id, empty title or description, or
+a description under 200 characters. It keeps the first valid row per job id,
+then de-duplicates by normalized title, normalized company name, and SHA-256
+of the normalized description. It uses reservoir sampling to select up to
+2,000 technology-title rows and up to 2,000 random non-matching distractors.
+The script prints the cleaned pool sizes and the actual selected split; it
+does not assume the source contains enough rows in either group.
+
+The column mapping for this CSV is:
+
+| CSV column | Database field / handling |
+| --- | --- |
+| `job_id` | `jobs.external_id`, preserved as text; duplicate ids are skipped |
+| `company_name` | Trim and collapse whitespace, preserving case; upsert to `companies.name` and reference from `jobs.company_id` |
+| `title` | `jobs.title`, required |
+| `location` | `jobs.location`; empty values become null |
+| `remote_allowed` | `jobs.is_remote`; `1`/`1.0`/`true`/`yes` become true and `0`/`0.0`/`false`/`no` become false; blank or unknown means null (unknown) |
+| `formatted_work_type` | `jobs.employment_type` |
+| `formatted_experience_level` | `jobs.seniority` |
+| `description` | `jobs.description`; normalized whitespace |
+| `skills_desc` | Appended to the description under “Skills and requirements”; `jobs.skills` stays empty because this column is prose, not a structured list |
+| `original_listed_time`, `listed_time` | `jobs.posted_at`; parse epoch milliseconds, including float/scientific notation, preferring the original value and falling back to the listed value |
+| `job_posting_url` | `jobs.source_url` |
+
+Other source columns are not stored in the six-table schema. The content hash is SHA-256 over normalized title, company name, and combined
+description. Every ingested row starts with `is_active = TRUE`; a full-feed run
+deactivates stored postings absent from that feed. Embeddings use the text
+“title at company. Skills: … description” and are stored with model
+`BAAI/bge-small-en-v1.5`.
+
+Generate a deterministic update feed from the sample:
+
+```powershell
+python scripts\generate_update_batch.py data\samples\job_postings_sample.csv
+```
+
+By default this simulates a 5% description change, removes 10 rows, and adds
+10 clearly marked synthetic postings. It is an incremental-ingestion test
+fixture, not additional source data.
+
+With Docker Compose running, `scripts\ingest.py` reads `DATABASE_URL` from
+`.env`. For a host-run script, the Compose hostname `db` is mapped to the
+published local database port. Compose only applies the schema automatically
+when it creates a fresh database volume. For an existing Phase 0 database,
+apply the idempotent schema updates with:
+
+```powershell
+docker compose cp .\sql\schema.sql db:/tmp/jobmatch-schema.sql
+docker compose exec db sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -f /tmp/jobmatch-schema.sql'
+```
+
+The sample is treated as the complete feed for this local demo; `--full-feed`
+will deactivate any database postings not in the sample. Use `--full-feed` only
+when the CSV represents the complete feed:
+
+```powershell
+python -m scripts.ingest data\samples\job_postings_sample.csv --full-feed
+python -m scripts.ingest data\samples\job_postings_sample.csv --full-feed
+python scripts\generate_update_batch.py data\samples\job_postings_sample.csv
+python -m scripts.ingest data\samples\job_postings_update.csv --full-feed
+```
+
+The ingester reports input rows, unique valid postings seen, inserts, updates,
+unchanged rows, deactivations, skipped invalid rows, duplicate ids, and
+embeddings. It reuses embeddings when the stored content hash and model match.
+The `/search` response will include `source_url` when retrieval is implemented
+in Phase 2.
