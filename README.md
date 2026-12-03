@@ -156,6 +156,14 @@ Ingest a sample feed:
 python -m scripts.ingest data\samples\job_postings_sample.csv --full-feed
 ```
 
+### Measured ingestion run
+
+One local ingestion run against 4,000 CSV rows reported:
+
+| Input | Valid postings seen | Invalid rows | Duplicate IDs | Inserted | Updated | Unchanged | Deactivated |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4,000 | 4,000 | 0 | 0 | 2,800 | 0 | 1,200 | 0 |
+
 Do not commit downloaded datasets or credentials.
 
 ### Try a search
