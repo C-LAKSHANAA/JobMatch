@@ -155,7 +155,13 @@ def _request_completion(
         response.raise_for_status()
         body = response.json()
     except (httpx.HTTPError, ValueError) as exc:
-        logger.warning("Groq chat request failed (%s)", type(exc).__name__)
+        if isinstance(exc, httpx.HTTPStatusError):
+            logger.warning(
+                "Groq chat request failed (HTTP %s)",
+                exc.response.status_code,
+            )
+        else:
+            logger.warning("Groq chat request failed (%s)", type(exc).__name__)
         raise ChatServiceError("Groq chat request failed") from exc
 
     try:

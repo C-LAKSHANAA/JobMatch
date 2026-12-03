@@ -152,6 +152,27 @@ def test_chat_rejects_malformed_tool_call_without_persisting(monkeypatch) -> Non
     assert saved_turns == []
 
 
+def test_groq_http_failure_logs_status_without_response_body(monkeypatch, caplog) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("GROQ_MODEL", "test-model")
+    response = httpx.Response(
+        401,
+        text="sensitive provider response",
+        request=httpx.Request(
+            "POST",
+            "https://api.groq.com/openai/v1/chat/completions",
+        ),
+    )
+    monkeypatch.setattr(chat.httpx, "post", lambda *_args, **_kwargs: response)
+
+    with caplog.at_level("WARNING", logger="app.chat"):
+        with pytest.raises(ChatServiceError, match="Groq chat request failed"):
+            chat._request_completion([], use_search_tool=False)
+
+    assert "HTTP 401" in caplog.text
+    assert "sensitive provider response" not in caplog.text
+
+
 def test_chat_creates_session_and_saves_first_turn(monkeypatch) -> None:
     monkeypatch.setenv("GROQ_API_KEY", "test-key")
     monkeypatch.setenv("GROQ_MODEL", "test-model")

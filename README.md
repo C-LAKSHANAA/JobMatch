@@ -308,4 +308,5 @@ Set `GROQ_API_KEY` and `GROQ_MODEL` in the local `.env` or Render environment
 settings. Re-run the full `sql/schema.sql` against an existing database to add
 the `chat_sessions` and `chat_messages` tables before calling `/chat`. Chat
 messages are stored without authentication or per-user ownership; treat the
-returned session ID as private.
+returned session ID as private. On Groq HTTP failures, server logs include the
+status code but not the response body or API key.
