@@ -148,6 +148,7 @@ def _search_row(row: dict[str, Any], score: float) -> dict[str, Any]:
         "employment_type": row["employment_type"],
         "seniority": row["seniority"],
         "description": row["description"][:500],
+        "description_full": row["description"],
         "source_url": row["source_url"],
         "score": score,
         "reason": None,

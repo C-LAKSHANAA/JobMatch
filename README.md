@@ -13,6 +13,34 @@
   <img alt="Groq" src="https://img.shields.io/badge/Groq-LLM-F97316">
 </p>
 
+## Quickstart
+
+From a clean clone, create the local environment file and start PostgreSQL and
+the API:
+
+```powershell
+Copy-Item .env.example .env
+docker compose up --build
+```
+
+Docker Compose automatically reads `.env`. The database is available on port
+5432 and the API on port 8000.
+
+Verify the API in another terminal:
+
+```powershell
+Invoke-RestMethod http://localhost:8000/health
+```
+
+A healthy local response is:
+
+```json
+{"status":"ok","database":"ok"}
+```
+
+Stop the stack with `docker compose down`. Use `docker compose down -v` only
+when you also want to delete the local PostgreSQL volume.
+
 ## Intro
 
 **JobMatch** is a job-search API that combines PostgreSQL full-text search with
@@ -194,8 +222,26 @@ Set `rerank` to `true` after configuring Groq.
 python -m eval.run --variants all
 ```
 
-The runner writes `eval/judging_pool.csv`. Complete relevance labels in
-`eval/judgments.csv`, then rerun the command to calculate ranking metrics.
+The runner writes `eval/pool_to_label.csv` using the existing four-variant
+pooling method. The completed relevance judgments are stored in
+`eval/judgments.csv`, and rerunning the command calculates ranking metrics.
+
+### Evaluation status
+
+The current evaluation includes 25 queries, 300 pooled job judgments, and
+100 retrieval variant requests. The pool descriptions contain the normalized
+first 900 characters of each description, and simulated update-feed additions
+are excluded.
+
+| Variant | Hit@5 | MRR@10 | nDCG@10 |
+|---|---:|---:|---:|
+| A: Full-text only | 0.9200 | 0.8533 | 0.4314 |
+| B: Vector only | 1.0000 | 0.9600 | 0.8338 |
+| C: Hybrid RRF | 1.0000 | 1.0000 | 0.8575 |
+| D: Hybrid + LLM re-rank | 1.0000 | 1.0000 | 0.8575 |
+
+LLM re-ranking fell back to the Hybrid RRF ranking for all 25 queries, so
+variants C and D produced the same ranking metrics in this run.
 
 ## API Examples
 
@@ -242,15 +288,14 @@ uses only a local sample for development and evaluation.
 
 ## Evaluation Status
 
-The repository includes 15 starter queries and a generated pool of 182 jobs.
-The local run made 60 search requests across four variants. Ranking metrics are
-pending because human judgments have not been completed. The re-ranker was not
-configured during the measured run, so it fell back to RRF in all 15 variant-D
-requests.
+The evaluation is complete. It includes 25 queries, 300 pooled job judgments,
+and 100 search requests across four variants. Human relevance judgments cover
+every pool pair exactly and are stored in `eval/judgments.csv`. The re-ranker
+fell back to Hybrid RRF for all 25 variant-D requests.
 
 | Variant | Hit@5 | MRR@10 | nDCG@10 | Total p50 | Total p95 |
 |---|---:|---:|---:|---:|---:|
-| A: Full-text | Pending | Pending | Pending | 19.343 ms | 31.681 ms |
-| B: Vector | Pending | Pending | Pending | 54.355 ms | 373.654 ms |
-| C: Hybrid RRF | Pending | Pending | Pending | 59.032 ms | 79.704 ms |
-| D: Hybrid + re-rank | Pending | Pending | Pending | 58.353 ms | 86.523 ms |
+| A: Full-text only | 0.9200 | 0.8533 | 0.4314 | 36.343 ms | 162.038 ms |
+| B: Vector only | 1.0000 | 0.9600 | 0.8338 | 167.703 ms | 325.961 ms |
+| C: Hybrid RRF | 1.0000 | 1.0000 | 0.8575 | 138.453 ms | 419.998 ms |
+| D: Hybrid + re-rank | 1.0000 | 1.0000 | 0.8575 | 1109.918 ms | 2170.583 ms |

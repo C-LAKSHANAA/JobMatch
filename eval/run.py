@@ -28,6 +28,30 @@ MIN_REQUESTS = 50
 
 
 def load_queries(path: Path) -> list[tuple[int, str]]:
+    if path.suffix.lower() == ".json":
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, list):
+            raise ValueError("Query JSON must contain an array")
+        queries = []
+        seen_ids: set[int] = set()
+        for line_number, row in enumerate(data, start=1):
+            if not isinstance(row, dict):
+                raise ValueError(f"Query JSON item {line_number} must be an object")
+            try:
+                query_id = int(row["query_id"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(f"Query JSON item {line_number} has an invalid query_id") from exc
+            query = str(row.get("query") or "").strip()
+            if query_id < 1 or not query:
+                raise ValueError(f"Query JSON item {line_number} needs a positive id and query")
+            if query_id in seen_ids:
+                raise ValueError("Query JSON has duplicate query_id")
+            seen_ids.add(query_id)
+            queries.append((query_id, query))
+        if not queries:
+            raise ValueError("Query JSON contains no queries")
+        return queries
+
     with path.open("r", encoding="utf-8-sig", newline="") as source:
         reader = csv.DictReader(source)
         if reader.fieldnames is None or not {"query_id", "query"}.issubset(reader.fieldnames):
@@ -87,25 +111,37 @@ def build_pool(
     rows = []
     for query_id, query in queries:
         seen_job_ids: set[int] = set()
+        query_rows = []
         for variant in VARIANTS:
             response = variant_results[variant][query_id]
             for result in response["results"][:POOL_DEPTH]:
                 job_id = int(result["id"])
                 if job_id in seen_job_ids:
                     continue
+                title = str(result["title"])
+                external_id = str(result.get("external_id") or "")
+                description = str(result.get("description_full") or result["description"])
+                if "[simulated addition]" in title.lower():
+                    continue
+                if external_id.lower().startswith("simulated-"):
+                    continue
+                if "[simulated new posting for incremental-ingestion testing.]".lower() in description.lower():
+                    continue
                 seen_job_ids.add(job_id)
-                rows.append(
+                query_rows.append(
                     {
                         "query_id": query_id,
                         "query": query,
                         "job_id": job_id,
-                        "title": result["title"],
+                        "title": title,
                         "company": result["company"] or "",
-                        "snippet": result["description"][:300],
+                        "location": result.get("location") or "",
+                        "snippet": " ".join(description.split())[:900],
                         "relevance": "",
                     }
                 )
-    random.Random(SHUFFLE_SEED).shuffle(rows)
+        random.Random(SHUFFLE_SEED + query_id).shuffle(query_rows)
+        rows.extend(query_rows)
     return rows
 
 
@@ -327,7 +363,7 @@ def main() -> None:
     parser.add_argument(
         "--queries",
         type=Path,
-        default=Path(__file__).with_name("queries.csv"),
+        default=Path(__file__).with_name("queries.json"),
     )
     parser.add_argument(
         "--judgments",

@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from threading import Lock
@@ -15,6 +16,7 @@ GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_TIMEOUT_SECONDS = 10.0
 MAX_RERANK_CANDIDATES = 20
 RERANK_CACHE_SIZE = 256
+RATE_LIMIT_RETRY_DELAY_SECONDS = 1.0
 MISSING_SCORE = 0.0
 MISSING_REASON = "Not included in the re-ranker response."
 
@@ -123,25 +125,34 @@ def _request_rerank(
         }
         for candidate in candidates
     ]
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {"query": query, "candidates": prompt_candidates},
+                    ensure_ascii=False,
+                ),
+            },
+        ],
+    }
     response = httpx.post(
         GROQ_CHAT_COMPLETIONS_URL,
         headers={"Authorization": f"Bearer {api_key}"},
-        json={
-            "model": model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        {"query": query, "candidates": prompt_candidates},
-                        ensure_ascii=False,
-                    ),
-                },
-            ],
-        },
+        json=payload,
         timeout=GROQ_TIMEOUT_SECONDS,
     )
+    if response.status_code == 429:
+        time.sleep(RATE_LIMIT_RETRY_DELAY_SECONDS)
+        response = httpx.post(
+            GROQ_CHAT_COMPLETIONS_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json=payload,
+            timeout=GROQ_TIMEOUT_SECONDS,
+        )
     response.raise_for_status()
     payload = response.json()
     content = payload["choices"][0]["message"]["content"]

@@ -8,6 +8,7 @@ JUDGING_COLUMNS = (
     "job_id",
     "title",
     "company",
+    "location",
     "snippet",
     "relevance",
 )

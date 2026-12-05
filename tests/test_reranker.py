@@ -170,6 +170,30 @@ def test_rate_limit_falls_back_to_rrf_order(monkeypatch) -> None:
     assert result.candidates == candidates
 
 
+def test_rate_limit_retries_once_before_falling_back(monkeypatch) -> None:
+    set_groq_config(monkeypatch)
+    calls = 0
+    sleeps = []
+
+    def fake_post(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            429,
+            request=httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions"),
+        )
+
+    monkeypatch.setattr("app.reranker.httpx.post", fake_post)
+    monkeypatch.setattr("app.reranker.time.sleep", sleeps.append)
+    candidates = [candidate(1, 0.03), candidate(2, 0.02)]
+
+    result = rerank_candidates("software engineer", candidates)
+
+    assert calls == 2
+    assert sleeps == [1.0]
+    assert result.reranked is False
+
+
 def test_missing_groq_configuration_falls_back_to_rrf_order(monkeypatch) -> None:
     monkeypatch.delenv("GROQ_API_KEY", raising=False)
     monkeypatch.delenv("GROQ_MODEL", raising=False)
